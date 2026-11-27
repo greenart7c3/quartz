@@ -179,14 +179,49 @@ class Nip55PayloadStreams(
 
     /**
      * Turns a `content://<signer>.<OPERATION>` query URI into its extended form: the staged
-     * payload flag when [staged], the result-handle opt-in, and `return_type=signature` when
-     * [signatureOnly].
+     * payload flag and the hand-off request (`retain_payload`) when [staged], the result-handle
+     * opt-in, and `return_type=signature` when [signatureOnly].
      */
     fun extendQueryUri(
         operation: Uri,
         staged: Boolean,
         signatureOnly: Boolean = false,
     ): Uri = extendQueryUri(operation.toString(), staged, signatureOnly).toUri()
+
+    /**
+     * Keeps [handle], which the signer returned as `retained_payload_uri` for [payload], so the
+     * Intent that follows can pass it instead of staging the payload again. Ignores anything
+     * that isn't one of this signer's handles.
+     */
+    fun keepForIntent(
+        payload: String,
+        handle: String,
+    ) {
+        if (!isSignerPayloadUri(handle, packageName)) {
+            Log.w(TAG) { "Ignoring a retained payload handle that isn't one of $packageName's" }
+            return
+        }
+        val now = TimeUtils.now()
+        synchronized(retained) {
+            retained.removeAll { now - it.retainedAt >= RETAINED_TTL_SECONDS }
+            retained.add(Retained(packageName, payload, handle.toUri(), now))
+        }
+    }
+
+    /**
+     * The handle the signer retained for [payload] after a background query, if it is still
+     * fresh. Each one is handed out once.
+     */
+    fun takeRetained(payload: String): Uri? {
+        val now = TimeUtils.now()
+        synchronized(retained) {
+            retained.removeAll { now - it.retainedAt >= RETAINED_TTL_SECONDS }
+            val index = retained.indexOfFirst { it.packageName == packageName && it.payload.length == payload.length && it.payload == payload }
+            if (index < 0) return null
+            Log.d(TAG) { "Reusing the payload $packageName retained for the Intent" }
+            return retained.removeAt(index).handle
+        }
+    }
 
     /**
      * Moves [intent]'s payload to [staged] when there is one, and opts into result handles.
@@ -247,6 +282,22 @@ class Nip55PayloadStreams(
         private const val READ_CHUNK_BYTES = 64 * 1024
 
         const val POSITIVE_PROBE_TTL_SECONDS = 600L
+
+        /** Under the signer's recommended 60 s handle TTL, so a kept handle is still alive. */
+        const val RETAINED_TTL_SECONDS = 45L
+
+        const val QUERY_PARAM_RETAIN_PAYLOAD = "retain_payload"
+        const val COLUMN_RETAINED_PAYLOAD_URI = "retained_payload_uri"
+
+        /** Handles signers retained after a background query, waiting for their Intent. */
+        private class Retained(
+            val packageName: String,
+            val payload: String,
+            val handle: Uri,
+            val retainedAt: Long,
+        )
+
+        private val retained = ArrayList<Retained>()
 
         private val supportedAt = ConcurrentHashMap<String, Long>()
         private val unsupportedAt = ConcurrentHashMap<String, Long>()
@@ -329,6 +380,7 @@ class Nip55PayloadStreams(
             if (staged) params.add("$QUERY_PARAM_PAYLOAD_IN_URI=1")
             params.add("$QUERY_PARAM_ACCEPT_RESULT_URI=1")
             if (signatureOnly) params.add("$QUERY_PARAM_RETURN_TYPE=$RETURN_TYPE_SIGNATURE")
+            if (staged) params.add("$QUERY_PARAM_RETAIN_PAYLOAD=1")
             val separator = if (operation.contains('?')) "&" else "?"
             return operation + separator + params.joinToString("&")
         }

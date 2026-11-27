@@ -117,15 +117,32 @@ fun <T : IResult> ContentResolver.query(
             return SignerResult.RequestAddressed.ReceivedButCouldNotPerform("Could not stage the payload on the signer: ${e.message}")
         }
 
+    var retainedHandle: String? = null
+    val stagedMap: (Cursor) -> SignerResult<T> = { cursor ->
+        val retainedIndex = cursor.getColumnIndex(Nip55PayloadStreams.COLUMN_RETAINED_PAYLOAD_URI)
+        if (retainedIndex >= 0) {
+            // Needs approval, and the signer kept the payload for the Intent (retain_payload).
+            val retained = cursor.getString(retainedIndex)
+            if (!retained.isNullOrBlank()) {
+                streams.keepForIntent(payload, retained)
+                retainedHandle = retained
+            }
+            SignerResult.RequestIncomplete.RequiresManualApproval()
+        } else {
+            safeMap(cursor)
+        }
+    }
+
     return try {
         query(
             streams.extendQueryUri(uri, staged = true, signatureOnly = signatureOnly),
             arrayOf(handle.toString(), *arguments),
-            safeMap,
+            stagedMap,
         )
     } finally {
-        // The signer consumes the handle when it reads the query; this frees it if it didn't.
-        streams.release(handle)
+        // The signer consumes the handle when it reads the query; this frees it if it didn't,
+        // unless the signer retained the payload under this same handle for the Intent.
+        if (retainedHandle != handle.toString()) streams.release(handle)
     }
 }
 

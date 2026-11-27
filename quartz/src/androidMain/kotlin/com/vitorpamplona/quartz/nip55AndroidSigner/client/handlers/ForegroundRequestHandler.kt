@@ -100,8 +100,9 @@ class ForegroundRequestHandler(
                     Prepared.Unsupported
                 } else if (Nip55PayloadStreams.needsStaging(payload)) {
                     try {
-                        // A fresh handle: the background query, if it ran, already consumed its own.
-                        Prepared.Staged(streams.stage(payload))
+                        // The handle the signer kept from the background query (retain_payload), or
+                        // a fresh one: the query consumed its own.
+                        Prepared.Staged(streams.takeRetained(payload) ?: streams.stage(payload))
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         if (Nip55PayloadStreams.fitsInline(payload)) {
